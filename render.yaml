@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: prowider-api
+    runtime: node
+    buildCommand: npm ci --include=dev
+    startCommand: npm run start:api
+    healthCheckPath: /api/services
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: FIREBASE_PROJECT_ID
+        sync: false
+      - key: ADMIN_EMAILS
+        sync: false
+      - key: PAYMENT_WEBHOOK_SECRET
+        sync: false
+      - key: SIMULATED_PAYMENT_AMOUNT_MINOR
+        value: "99900"

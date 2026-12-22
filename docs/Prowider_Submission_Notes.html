@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Prowider — Setup and Technical Notes</title>
+  <style>
+    @page { size: A4; margin: 18mm; }
+    body { font-family: Arial, sans-serif; color: #172033; line-height: 1.45; font-size: 10.5pt; }
+    h1 { font-size: 23pt; margin: 0 0 4px; color: #123b75; }
+    h2 { font-size: 14pt; margin: 19px 0 7px; color: #123b75; border-bottom: 1px solid #d8e1ef; padding-bottom: 3px; }
+    h3 { font-size: 11pt; margin: 12px 0 4px; }
+    p, li { margin: 4px 0; }
+    code { background: #f1f5f9; padding: 1px 3px; font-family: "Courier New", monospace; font-size: 9pt; }
+    pre { background: #f1f5f9; border-left: 3px solid #2563eb; padding: 8px 10px; white-space: pre-wrap; font-size: 9pt; }
+    .subtitle { color: #536278; margin: 0 0 16px; }
+    .note { background: #eff6ff; border-left: 3px solid #2563eb; padding: 8px 10px; margin: 10px 0; }
+  </style>
+</head>
+<body>
+  <h1>Prowider</h1>
+  <p class="subtitle">Lead Generation &amp; Automatic Distribution System — Setup and Technical Notes</p>
+
+  <h2>Local Setup</h2>
+  <ol>
+    <li>Install Node.js 22+ and PostgreSQL, or create a Neon PostgreSQL database.</li>
+    <li>Copy <code>.env.example</code> to <code>.env</code>.</li>
+    <li>Set <code>DATABASE_URL</code> to the pooled Neon URL for runtime, and <code>DATABASE_DIRECT_URL</code> to the direct Neon URL for migrations.</li>
+    <li>Set Firebase web-app values (<code>NEXT_PUBLIC_FIREBASE_*</code>), <code>FIREBASE_PROJECT_ID</code>, <code>ADMIN_EMAILS</code>, and a strong <code>PAYMENT_WEBHOOK_SECRET</code>.</li>
+  </ol>
+  <pre>npm install
+npm run db:migrate
+npm run db:seed
+npm run dev</pre>
+  <p>The local frontend runs at <code>http://localhost:3000</code>; the Express API runs internally at port 3001. Next.js rewrites <code>/api/*</code> requests to the API service.</p>
+  <div class="note">For production, deploy the API to Render or Cloud Run and the Next.js frontend to Vercel. Set Vercel <code>BACKEND_URL</code> to the public HTTPS API URL and add the Vercel domain in Firebase Authorized Domains.</div>
+
+  <h2>Allocation Algorithm</h2>
+  <p>Each submitted enquiry is stored in PostgreSQL and allocated atomically to exactly three providers.</p>
+  <ul>
+    <li><strong>Service 1:</strong> Provider 1 is mandatory; two providers rotate fairly from Providers 2, 3, and 4.</li>
+    <li><strong>Service 2:</strong> Provider 5 is mandatory; two providers rotate fairly from Providers 6, 7, and 8.</li>
+    <li><strong>Service 3:</strong> Providers 1 and 4 are mandatory; one provider rotates fairly from Providers 2, 3, 5, 6, 7, and 8.</li>
+  </ul>
+  <p>The next optional provider position is persisted in <code>rotation_states</code>, so the rotation survives restarts. Mandatory providers are never silently replaced. If a mandatory provider is inactive or has exhausted quota, the lead is saved as <code>PENDING</code> with a reason for later retry. Provider quota periods have a capacity of 10 and are shared across that provider's services.</p>
+
+  <h2>Concurrency and Database Reliability</h2>
+  <ul>
+    <li>Every allocation, provider activation change, payment action, and retry runs inside a PostgreSQL transaction.</li>
+    <li>The transaction locks one singleton <code>system_locks</code> row using <code>SELECT ... FOR UPDATE</code> before shared state is read or changed. This serializes quota use and rotation updates across simultaneous requests.</li>
+    <li>A unique database index on <code>(mobile, service_id)</code> prevents duplicate enquiries even under concurrent submissions.</li>
+    <li>A unique database index on <code>(lead_id, provider_id)</code> prevents duplicate assignments.</li>
+    <li>Quota usage is conditionally incremented inside the transaction, preventing any provider from exceeding capacity.</li>
+    <li>Lead assignments, quota changes, persistent rotation updates, and notification outbox records commit together; a failure rolls back the whole allocation.</li>
+  </ul>
+  <p>The protected test panel supports 1, 10, and 20 concurrent lead requests to demonstrate these guarantees. The dashboard polls the database every three seconds, so lead counts and quota balances update without a manual browser refresh.</p>
+
+  <h2>Webhook Security and Idempotency</h2>
+  <ul>
+    <li>The payment webhook reads the raw request body before JSON parsing and validates <code>HMAC-SHA256(timestamp + "." + rawBody)</code> using <code>PAYMENT_WEBHOOK_SECRET</code>.</li>
+    <li>Webhook timestamps are restricted to a five-minute window and signatures are compared using constant-time comparison.</li>
+    <li>Each event has a unique event ID; the payload hash and gateway payment ID are also stored and checked.</li>
+    <li>Repeated callbacks for the same event return an idempotent result instead of resetting a quota a second time.</li>
+    <li>Successful payment activation, quota-period creation, and payment-event recording occur in one transaction. Failed payments are terminal and do not activate subscriptions.</li>
+  </ul>
+
+  <h2>Notification Recovery</h2>
+  <p>Each provider assignment creates a durable notification outbox row in the allocation transaction. Notification delivery is simulated for this assignment. Failures are recorded independently from lead allocation, with per-attempt history. A row-locked retry mechanism ensures retrying a notification does not create duplicate provider assignments.</p>
+
+  <h2>Verification</h2>
+  <p><code>npm run check</code> performs TypeScript checks and unit tests. The application also has guarded PostgreSQL integration tests; destructive reset tests require an explicitly isolated database and <code>ALLOW_DB_TEST_RESET=true</code>.</p>
+</body>
+</html>
